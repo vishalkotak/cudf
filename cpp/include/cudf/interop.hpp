@@ -17,8 +17,10 @@
 
 #include <rmm/resource_ref.hpp>
 
+#include <cstddef>
 #include <span>
 #include <utility>
+#include <vector>
 
 struct DLManagedTensor;
 
@@ -930,6 +932,71 @@ unique_device_array_t unpack_to_arrow_host(std::span<uint8_t const> metadata,
  */
 unique_schema_t unpack_to_arrow_schema(std::span<uint8_t const> metadata,
                                        std::span<column_metadata const> columns_metadata);
+
+/**
+ * @brief Compute the size in bytes of the packed payload that `pack_from_arrow_host` writes.
+ *
+ * `input` must be valid Arrow data, with each buffer aligned to the size of its elements. What
+ * packing reads from is checked: the shape and lengths of the arrays, the string views and the
+ * offsets where each packed string or list starts and ends. The values, the offsets in between and
+ * the sizes of the buffers are not.
+ *
+ * @throws cudf::data_type_error if `schema` is not a struct or contains a type that cannot be
+ * packed, such as an Arrow null array
+ * @throws std::invalid_argument if `schema` is malformed, or if `input` does not match `schema`,
+ * fails the checks above or has null dictionary keys
+ * @throws std::overflow_error if `input` exceeds the row or size limits of cudf
+ *
+ * @param schema Arrow schema of `input`, a struct with one child per column
+ * @param input Arrow host array of type `schema`
+ * @return The size in bytes of the packed payload, not including the metadata
+ */
+[[nodiscard]] std::size_t packed_size_from_arrow_host(ArrowSchema const* schema,
+                                                      ArrowArray const* input);
+
+/**
+ * @brief Convert Arrow host data to a packed table in host memory
+ *
+ * Writes `input` into `destination` in the layout of `cudf::pack`, and returns the packed
+ * metadata. The result is the same as `cudf::pack` of the table that `cudf::from_arrow_host`
+ * returns, except that:
+ * - a column has a null mask only if it has nulls.
+ * - the offset and length of `input` apply to its columns, where `cudf::from_arrow_host` ignores
+ *   them.
+ * - null string or list rows in a child of a struct keep their data instead of being emptied,
+ *   except string-view rows that are null in `input` itself, which have none. Use
+ *   `cudf::purge_nonempty_nulls` to remove it if needed.
+ *
+ * Like `cudf::from_arrow_host`, the validity of `input` itself is ignored, so a null row of
+ * `input` is a row of its columns' values. It can be unpacked with `cudf::unpack` once copied to
+ * the device, or converted back with `unpack_to_arrow_host`.
+ *
+ * Packing is two steps: `packed_size_from_arrow_host` returns the size of the payload, and the
+ * caller allocates `destination`, for example in pinned or pageable host memory.
+ *
+ * Runs entirely on the host: it launches no kernels and allocates no device memory.
+ *
+ * `input` must be valid Arrow data, with each buffer aligned to the size of its elements. What
+ * packing reads from is checked: the shape and lengths of the arrays, the string views and the
+ * offsets where each packed string or list starts and ends. The values, the offsets in between and
+ * the sizes of the buffers are not.
+ *
+ * @throws std::invalid_argument if `schema` is malformed, or if `input` does not match `schema`,
+ * fails the checks above or has null dictionary keys, or if `destination` is smaller than
+ * `packed_size_from_arrow_host` returns or not aligned to 8 bytes
+ * @throws cudf::data_type_error if `schema` is not a struct or contains a type that cannot be
+ * packed, such as an Arrow null array
+ * @throws std::overflow_error if `input` exceeds the row or size limits of cudf
+ *
+ * @param schema Arrow schema of `input`, a struct with one child per column
+ * @param input Arrow host array of type `schema`
+ * @param destination Host memory for the packed payload, aligned to 8 bytes and not overlapping
+ * the buffers of `input`
+ * @return The packed metadata
+ */
+[[nodiscard]] std::vector<uint8_t> pack_from_arrow_host(ArrowSchema const* schema,
+                                                        ArrowArray const* input,
+                                                        std::span<uint8_t> destination);
 
 /** @} */  // end of group
 }  // namespace experimental
